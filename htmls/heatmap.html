@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Interactive Heatmap Viewer</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<style>
+  :root{
+    --bg: #14161a;
+    --panel: #1b1e24;
+    --panel-2: #20242b;
+    --border: #2b3038;
+    --text: #e7eaee;
+    --text-muted: #8b93a1;
+    --accent: #4fd1c5;
+    --accent-dim: #2f7d76;
+    --warn: #e8a45c;
+    --mono: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    --sans: "Inter", -apple-system, "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin:0; padding:0; background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 14px; min-height:100%;
+  }
+  .app {
+    display: grid;
+    grid-template-columns: 300px 1fr;
+    min-height: 100vh;
+  }
+  @media (max-width: 900px){
+    .app { grid-template-columns: 1fr; }
+  }
+  .sidebar {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    padding: 22px 20px 30px;
+    display:flex; flex-direction:column; gap:22px;
+  }
+  .brand { display:flex; flex-direction:column; gap:2px; margin-bottom:4px; }
+  .brand .eyebrow {
+    font-family: var(--mono); font-size: 11px; letter-spacing:.14em;
+    color: var(--accent); text-transform:uppercase;
+  }
+  .brand h1 { font-size: 17px; margin:0; font-weight:600; letter-spacing:-0.01em; }
+  .section {
+    display:flex; flex-direction:column; gap:10px;
+    padding-top: 16px; border-top: 1px solid var(--border);
+  }
+  .section:first-of-type{ border-top:none; padding-top:0; }
+  .section-label {
+    font-family: var(--mono); font-size: 10.5px; letter-spacing:.1em;
+    color: var(--text-muted); text-transform: uppercase;
+  }
+  .dropzone {
+    border: 1px dashed var(--border); border-radius: 6px;
+    padding: 18px 14px; text-align:center; cursor:pointer;
+    transition: border-color .15s, background .15s;
+    color: var(--text-muted); font-size:12.5px; line-height:1.5;
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--accent); background: rgba(79,209,197,0.06); color: var(--text); }
+  .dropzone.full { opacity:.45; cursor:not-allowed; pointer-events:none; }
+  .dropzone input { display:none; }
+  .sample-link {
+    background:none; border:none; color: var(--text-muted); text-decoration: underline;
+    font-size: 11.5px; cursor:pointer; padding:0; text-align:left; font-family: var(--sans);
+  }
+  .sample-link:hover{ color: var(--accent); }
+  .sample-link:disabled { color: #565b66; text-decoration:none; cursor:not-allowed; }
+
+  .file-list { display:flex; flex-direction:column; gap:6px; }
+  .file-chip {
+    display:flex; align-items:center; gap:8px; justify-content:space-between;
+    background: var(--panel-2); border:1px solid var(--border); border-radius:5px;
+    padding: 6px 8px 6px 10px;
+  }
+  .file-chip .swatch { width:9px; height:9px; border-radius:50%; flex:none; }
+  .file-chip .name { font-family: var(--mono); font-size: 11px; color: var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  .file-chip button {
+    background:none; border:none; color: var(--text-muted); cursor:pointer; font-size:14px;
+    line-height:1; padding:2px 4px;
+  }
+  .file-chip button:hover { color: var(--warn); }
+  .slot-hint { font-family: var(--mono); font-size: 10.5px; color: var(--text-muted); }
+
+  label.check {
+    display:flex; align-items:center; gap:8px; font-size:12.5px; color: var(--text-muted); cursor:pointer;
+  }
+  label.check input { accent-color: var(--accent); width:14px; height:14px; }
+
+  .main {
+    padding: 24px 28px 30px; display:flex; flex-direction:column; gap: 18px; min-width:0;
+  }
+  .empty-state {
+    flex:1; display:flex; align-items:center; justify-content:center; flex-direction:column;
+    gap:10px; color: var(--text-muted); text-align:center; min-height: 60vh;
+  }
+  .empty-state .icon { font-size: 30px; opacity:.5; }
+  .empty-state .title { font-size: 14px; color: var(--text); }
+  .empty-state .sub { font-size: 12.5px; max-width: 380px; }
+
+  .panels-grid {
+    display:grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+    gap: 20px;
+  }
+
+  .panel-card {
+    background: var(--panel); border:1px solid var(--border); border-radius:8px;
+    padding: 16px 18px 18px; display:flex; flex-direction:column; gap:12px; min-width:0;
+  }
+  .panel-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .panel-head .title-wrap { display:flex; align-items:center; gap:8px; min-width:0; }
+  .panel-head .swatch { width:10px; height:10px; border-radius:50%; flex:none; }
+  .panel-head h3 {
+    font-size: 13px; margin:0; font-weight:600; color: var(--text);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .panel-head .n { font-family: var(--mono); font-size: 10.5px; color: var(--text-muted); flex:none; }
+  .panel-head .remove-btn {
+    background:none; border:none; color: var(--text-muted); cursor:pointer; font-size:15px; padding:0 2px; flex:none;
+  }
+  .panel-head .remove-btn:hover { color: var(--warn); }
+
+  .mapping-row, .control-row { display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; }
+  .field-mini { display:flex; flex-direction:column; gap:4px; font-size:10.5px; color: var(--text-muted); flex:1; min-width: 84px; }
+  select, input[type=number] {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 5px; padding: 6px 7px; font-family: var(--mono); font-size: 12px;
+    outline:none; width:100%;
+  }
+  select:focus, input[type=number]:focus { border-color: var(--accent); }
+  .field-mini.num { flex: 0 0 76px; min-width: 66px; }
+  button.reset-mini {
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text-muted);
+    border-radius: 5px; padding: 6px 9px; font-size: 11px; cursor:pointer; font-family: var(--sans);
+    transition: border-color .15s, color .15s; white-space:nowrap; height: 29px;
+  }
+  button.reset-mini:hover { border-color: var(--accent); color: var(--accent); }
+  .range-hint-mini { font-family: var(--mono); font-size: 10px; color: var(--text-muted); }
+
+  .chart-wrap { display:flex; gap: 14px; align-items:flex-start; }
+  .axis path, .axis line { stroke: var(--border); }
+  .axis text { fill: var(--text-muted); font-family: var(--mono); font-size: 9.5px; }
+  .cell { stroke: var(--bg); stroke-width: 0.75px; cursor: crosshair; }
+  .cell:hover { stroke: var(--text); stroke-width: 1.25px; }
+
+  .readout {
+    font-family: var(--mono); font-size: 11px; display:flex; gap: 18px; flex-wrap: wrap;
+    border-top: 1px solid var(--border); padding-top: 10px;
+  }
+  .readout .cell-r { display:flex; flex-direction:column; gap:2px; min-width: 60px; }
+  .readout .k { color: var(--text-muted); font-size: 9.5px; letter-spacing:.08em; text-transform:uppercase; }
+  .readout .v { color: var(--text); font-size: 12.5px; }
+  .readout .v.accent { color: var(--accent); }
+
+  ::-webkit-scrollbar { width: 8px; height:8px; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="sidebar">
+    <div class="brand">
+      <div class="eyebrow">Heatmap Viewer</div>
+      <h1>データ読み込み</h1>
+    </div>
+
+    <div class="section">
+      <div class="section-label">01 — ファイル(最大4件)</div>
+      <div class="dropzone" id="dropzone">
+        <div id="dropzone-text">CSVをドラッグ&ドロップ<br>またはクリックして選択(複数可)</div>
+        <input type="file" id="file-input" accept=".csv,text/csv" multiple>
+      </div>
+      <button class="sample-link" id="sample-btn" type="button">サンプルデータを追加</button>
+      <div class="slot-hint" id="slot-hint">0 / 4 件読み込み済み</div>
+      <div class="file-list" id="file-list"></div>
+    </div>
+
+    <div class="section">
+      <div class="section-label">02 — 表示オプション</div>
+      <label class="check">
+        <input type="checkbox" id="sync-colormap">
+        全パネルで配色を同期
+      </label>
+      <label class="check">
+        <input type="checkbox" id="sync-range">
+        全パネルで値範囲(vmin/vmax)を同期
+      </label>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="empty-state" class="empty-state">
+      <div class="icon">▦</div>
+      <div class="title">データが読み込まれていません</div>
+      <div class="sub">左側のパネルから x, y, value 列を含む CSV を最大4件までアップロードしてください。ファイルごとに列の対応・配色・値範囲を個別に設定できます。</div>
+    </div>
+
+    <div class="panels-grid" id="panels-grid"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  const MAX_FILES = 4;
+  const PALETTE_COLORS = ['#4fd1c5', '#e8a45c', '#a48ce8', '#e8608c']; // dataset identity swatches
+
+  let datasets = []; // { id, name, colorId, rawRows, fields, colX, colY, colValue, points, xVals, yVals, dataMin, dataMax, colormap, vmin, vmax, userSetRange }
+  let idCounter = 0;
+  let sampleCount = 0;
+
+  const colormapMapDef = () => {
+    const jetScale = d3.scaleLinear()
+      .domain([0, 0.125, 0.375, 0.625, 0.875, 1])
+      .range(['#000080', '#0000ff', '#00ffff', '#ffff00', '#ff0000', '#800000'])
+      .interpolate(d3.interpolateRgb)
+      .clamp(true);
+    return {
+      Viridis: d3.interpolateViridis,
+      Inferno: d3.interpolateInferno,
+      Magma: d3.interpolateMagma,
+      Plasma: d3.interpolatePlasma,
+      Turbo: d3.interpolateTurbo,
+      Cividis: d3.interpolateCividis,
+      Blues: d3.interpolateBlues,
+      Greens: d3.interpolateGreens,
+      Oranges: d3.interpolateOranges,
+      Warm: d3.interpolateWarm,
+      Cool: d3.interpolateCool,
+      Jet: (t) => jetScale(t),
+      RdBu: d3.interpolateRdBu,
+      RdYlBu: d3.interpolateRdYlBu,
+      PiYG: d3.interpolatePiYG,
+      Spectral: d3.interpolateSpectral
+    };
+  };
+  const colormapMap = colormapMapDef();
+  const COLORMAP_OPTIONS_HTML = `
+    <optgroup label="連続(Sequential)">
+      <option value="Viridis">Viridis</option>
+      <option value="Inferno">Inferno</option>
+      <option value="Magma">Magma</option>
+      <option value="Plasma">Plasma</option>
+      <option value="Turbo">Turbo</option>
+      <option value="Cividis">Cividis</option>
+      <option value="Blues">Blues</option>
+      <option value="Greens">Greens</option>
+      <option value="Oranges">Oranges</option>
+      <option value="Warm">Warm</option>
+      <option value="Cool">Cool</option>
+    </optgroup>
+    <optgroup label="クラシック">
+      <option value="Jet">Jet</option>
+    </optgroup>
+    <optgroup label="発散(Diverging)">
+      <option value="RdBu">RdBu</option>
+      <option value="RdYlBu">RdYlBu</option>
+      <option value="PiYG">PiYG</option>
+      <option value="Spectral">Spectral</option>
+    </optgroup>
+  `;
+
+  const el = (id) => document.getElementById(id);
+  const round4 = (n) => Math.round(n*10000)/10000;
+
+  function uniqueSorted(arr){
+    const set = Array.from(new Set(arr));
+    const allNumeric = set.every(v => typeof v === 'number' && !Number.isNaN(v));
+    set.sort(allNumeric ? (a,b) => a-b : (a,b) => String(a).localeCompare(String(b), 'ja'));
+    return set;
+  }
+
+  // ---------- File intake ----------
+  const dropzone = el('dropzone');
+  const fileInput = el('file-input');
+
+  dropzone.addEventListener('click', () => { if (datasets.length < MAX_FILES) fileInput.click(); });
+  dropzone.addEventListener('dragover', (e) => { e.preventDefault(); if (datasets.length < MAX_FILES) dropzone.classList.add('drag'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault(); dropzone.classList.remove('drag');
+    if (e.dataTransfer.files.length) addFiles(Array.from(e.dataTransfer.files));
+  });
+  fileInput.addEventListener('change', (e) => {
+    if (e.target.files.length) addFiles(Array.from(e.target.files));
+    fileInput.value = '';
+  });
+
+  el('sample-btn').addEventListener('click', () => {
+    if (datasets.length >= MAX_FILES) return;
+    addSampleDataset();
+  });
+
+  el('sync-colormap').addEventListener('change', (e) => {
+    if (e.target.checked && datasets.length) {
+      const cm = datasets[0].colormap;
+      datasets.forEach(d => d.colormap = cm);
+      renderPanels();
+    }
+  });
+  el('sync-range').addEventListener('change', (e) => {
+    if (e.target.checked && datasets.length) {
+      const vmin = datasets[0].vmin, vmax = datasets[0].vmax;
+      datasets.forEach(d => { d.vmin = vmin; d.vmax = vmax; });
+      renderPanels();
+    }
+  });
+
+  function addFiles(files){
+    const room = MAX_FILES - datasets.length;
+    if (room <= 0) { alert('アップロードは最大4ファイルまでです。'); return; }
+    const toAdd = files.slice(0, room);
+    if (files.length > room){
+      alert(`最大4ファイルまでのため、先頭${room}件のみ読み込みます。`);
+    }
+    toAdd.forEach(file => {
+      Papa.parse(file, {
+        header: true,
+        dynamicTyping: true,
+        skipEmptyLines: true,
+        complete: (res) => {
+          const fields = res.meta.fields || [];
+          if (!fields.length){
+            alert(`${file.name}: 列を認識できませんでした。ヘッダー行のあるCSVを使用してください。`);
+            return;
+          }
+          createDataset(file.name, res.data, fields);
+        },
+        error: (err) => alert(`${file.name} の読み込みに失敗しました: ${err.message}`)
+      });
+    });
+  }
+
+  function addSampleDataset(){
+    sampleCount += 1;
+    const seed = sampleCount;
+    const rows = [];
+    const nx = 24, ny = 18;
+    const cx1 = 6 + (seed % 3) * 3, cy1 = 5 + (seed % 2) * 3;
+    const cx2 = 16 - (seed % 4), cy2 = 11 + (seed % 3);
+    for (let i = 0; i < nx; i++){
+      for (let j = 0; j < ny; j++){
+        const x = i, y = j;
+        const g1 = Math.exp(-(((x-cx1)**2)/(2*5**2) + ((y-cy1)**2)/(2*4**2)));
+        const g2 = 0.7*Math.exp(-(((x-cx2)**2)/(2*4**2) + ((y-cy2)**2)/(2*3**2)));
+        const noise = (Math.sin(x*1.3 + seed)+Math.cos(y*0.9 + seed))*0.03;
+        rows.push({ x, y, value: +(g1 + g2 + noise).toFixed(4) });
+      }
+    }
+    createDataset(`sample_${seed}.csv (2Dガウス分布)`, rows, ['x','y','value']);
+  }
+
+  // ---------- Dataset lifecycle ----------
+  function createDataset(name, rows, fields){
+    const guess = (cands) => fields.find(f => cands.includes(String(f).trim().toLowerCase())) || fields[0];
+    const colorId = datasets.length % PALETTE_COLORS.length;
+    const dataset = {
+      id: ++idCounter,
+      name,
+      colorId,
+      rawRows: rows,
+      fields,
+      colX: guess(['x','col_x','lon','longitude']),
+      colY: guess(['y','col_y','lat','latitude']),
+      colValue: guess(['value','val','z','count','intensity']),
+      points: [], xVals: [], yVals: [], dataMin: 0, dataMax: 1,
+      xIsNumeric: true, yIsNumeric: true,
+      xDataMin: null, xDataMax: null, yDataMin: null, yDataMax: null,
+      xMin: null, xMax: null, yMin: null, yMax: null,
+      userSetXRange: false, userSetYRange: false,
+      colormap: el('sync-colormap').checked && datasets[0] ? datasets[0].colormap : 'Viridis',
+      vmin: null, vmax: null,
+      userSetRange: false
+    };
+    datasets.push(dataset);
+    buildPoints(dataset);
+    if (el('sync-range').checked && datasets.length > 1){
+      dataset.vmin = datasets[0].vmin; dataset.vmax = datasets[0].vmax;
+    }
+    renderPanels();
+  }
+
+  function removeDataset(id){
+    datasets = datasets.filter(d => d.id !== id);
+    // reassign color ids by position for visual consistency
+    datasets.forEach((d, i) => d.colorId = i % PALETTE_COLORS.length);
+    renderPanels();
+  }
+
+  function buildPoints(dataset){
+    const { rawRows, colX, colY, colValue } = dataset;
+    dataset.points = rawRows
+      .filter(r => r[colX] !== undefined && r[colY] !== undefined && r[colValue] !== undefined && r[colValue] !== null && r[colValue] !== '')
+      .map(r => ({ x: r[colX], y: r[colY], value: +r[colValue] }))
+      .filter(p => !Number.isNaN(p.value));
+
+    if (!dataset.points.length){
+      dataset.xVals = []; dataset.yVals = [];
+      return false;
+    }
+    dataset.xVals = uniqueSorted(dataset.points.map(p => p.x));
+    dataset.yVals = uniqueSorted(dataset.points.map(p => p.y));
+    dataset.xIsNumeric = dataset.xVals.every(v => typeof v === 'number' && !Number.isNaN(v));
+    dataset.yIsNumeric = dataset.yVals.every(v => typeof v === 'number' && !Number.isNaN(v));
+
+    const extent = d3.extent(dataset.points, p => p.value);
+    dataset.dataMin = extent[0]; dataset.dataMax = extent[1];
+    if (!dataset.userSetRange){
+      dataset.vmin = round4(dataset.dataMin);
+      dataset.vmax = round4(dataset.dataMax);
+    }
+
+    if (dataset.xIsNumeric){
+      const xExt = d3.extent(dataset.xVals);
+      dataset.xDataMin = xExt[0]; dataset.xDataMax = xExt[1];
+      if (!dataset.userSetXRange){ dataset.xMin = xExt[0]; dataset.xMax = xExt[1]; }
+    } else {
+      dataset.xDataMin = null; dataset.xDataMax = null; dataset.xMin = null; dataset.xMax = null;
+    }
+    if (dataset.yIsNumeric){
+      const yExt = d3.extent(dataset.yVals);
+      dataset.yDataMin = yExt[0]; dataset.yDataMax = yExt[1];
+      if (!dataset.userSetYRange){ dataset.yMin = yExt[0]; dataset.yMax = yExt[1]; }
+    } else {
+      dataset.yDataMin = null; dataset.yDataMax = null; dataset.yMin = null; dataset.yMax = null;
+    }
+    return true;
+  }
+
+  // Returns the xVals/yVals restricted to the dataset's current xMin/xMax,
+  // yMin/yMax settings (only meaningful when the axis is numeric).
+  function getVisibleAxisVals(dataset){
+    let xVals = dataset.xVals, yVals = dataset.yVals;
+    if (dataset.xIsNumeric && (dataset.xMin !== null || dataset.xMax !== null)){
+      const lo = dataset.xMin === null ? -Infinity : dataset.xMin;
+      const hi = dataset.xMax === null ? Infinity : dataset.xMax;
+      xVals = xVals.filter(v => v >= lo && v <= hi);
+    }
+    if (dataset.yIsNumeric && (dataset.yMin !== null || dataset.yMax !== null)){
+      const lo = dataset.yMin === null ? -Infinity : dataset.yMin;
+      const hi = dataset.yMax === null ? Infinity : dataset.yMax;
+      yVals = yVals.filter(v => v >= lo && v <= hi);
+    }
+    return { xVals, yVals };
+  }
+
+  // ---------- Rendering: sidebar file list ----------
+  function renderFileList(){
+    el('slot-hint').textContent = `${datasets.length} / ${MAX_FILES} 件読み込み済み`;
+    dropzone.classList.toggle('full', datasets.length >= MAX_FILES);
+    el('sample-btn').disabled = datasets.length >= MAX_FILES;
+
+    const list = el('file-list');
+    list.innerHTML = '';
+    datasets.forEach(d => {
+      const chip = document.createElement('div');
+      chip.className = 'file-chip';
+      chip.innerHTML = `
+        <span class="swatch" style="background:${PALETTE_COLORS[d.colorId]}"></span>
+        <span class="name" title="${d.name}">${d.name}</span>
+        <button title="削除">×</button>
+      `;
+      chip.querySelector('button').addEventListener('click', () => removeDataset(d.id));
+      list.appendChild(chip);
+    });
+  }
+
+  // ---------- Rendering: panels ----------
+  function renderPanels(){
+    renderFileList();
+    const grid = el('panels-grid');
+    const empty = el('empty-state');
+
+    if (!datasets.length){
+      grid.style.display = 'none';
+      empty.style.display = 'flex';
+      return;
+    }
+    empty.style.display = 'none';
+    grid.style.display = 'grid';
+    grid.innerHTML = '';
+
+    // Pass 1: build and append every panel card first, so the grid layout
+    // (column count / widths) is fully settled before any chart is measured.
+    // Measuring card.clientWidth before all cards exist causes earlier
+    // panels to be sized against a stale (too-wide, single-column) layout.
+    datasets.forEach(dataset => {
+      const card = buildPanelCard(dataset);
+      grid.appendChild(card);
+    });
+    // Pass 2: now that layout is final, render each chart.
+    datasets.forEach(dataset => {
+      if (dataset.points.length) renderChart(dataset);
+    });
+  }
+
+  function buildPanelCard(dataset){
+    const card = document.createElement('div');
+    card.className = 'panel-card';
+    card.dataset.id = dataset.id;
+    const swatch = PALETTE_COLORS[dataset.colorId];
+
+    card.innerHTML = `
+      <div class="panel-head">
+        <div class="title-wrap">
+          <span class="swatch" style="background:${swatch}"></span>
+          <h3 title="${dataset.name}">${dataset.name}</h3>
+        </div>
+        <span class="n">${dataset.points.length.toLocaleString()} pts · ${dataset.xVals.length}×${dataset.yVals.length}</span>
+        <button class="remove-btn" title="このデータを削除">×</button>
+      </div>
+
+      <div class="mapping-row">
+        <label class="field-mini">X列
+          <select class="map-x"></select>
+        </label>
+        <label class="field-mini">Y列
+          <select class="map-y"></select>
+        </label>
+        <label class="field-mini">Value列
+          <select class="map-value"></select>
+        </label>
+      </div>
+
+      <div class="control-row">
+        <label class="field-mini">配色
+          <select class="colormap-select">${COLORMAP_OPTIONS_HTML}</select>
+        </label>
+        <label class="field-mini num">vmin
+          <input type="number" class="vmin-input" step="any">
+        </label>
+        <label class="field-mini num">vmax
+          <input type="number" class="vmax-input" step="any">
+        </label>
+        <button class="reset-mini" type="button">範囲リセット</button>
+      </div>
+      <div class="range-hint-mini">値の範囲: ${round4(dataset.dataMin)} 〜 ${round4(dataset.dataMax)}</div>
+
+      <div class="control-row">
+        <label class="field-mini num">X min
+          <input type="number" class="xmin-input" step="any" ${dataset.xIsNumeric ? '' : 'disabled'}>
+        </label>
+        <label class="field-mini num">X max
+          <input type="number" class="xmax-input" step="any" ${dataset.xIsNumeric ? '' : 'disabled'}>
+        </label>
+        <label class="field-mini num">Y min
+          <input type="number" class="ymin-input" step="any" ${dataset.yIsNumeric ? '' : 'disabled'}>
+        </label>
+        <label class="field-mini num">Y max
+          <input type="number" class="ymax-input" step="any" ${dataset.yIsNumeric ? '' : 'disabled'}>
+        </label>
+        <button class="reset-mini reset-axis" type="button">軸リセット</button>
+      </div>
+      <div class="range-hint-mini">
+        ${dataset.xIsNumeric ? `Xデータ範囲: ${round4(dataset.xDataMin)} 〜 ${round4(dataset.xDataMax)}` : 'X軸: 数値でないため範囲指定不可'}
+        ${dataset.yIsNumeric ? ` ／ Yデータ範囲: ${round4(dataset.yDataMin)} 〜 ${round4(dataset.yDataMax)}` : ' ／ Y軸: 数値でないため範囲指定不可'}
+      </div>
+
+      <div class="chart-wrap">
+        <svg class="chart-svg"></svg>
+        <svg class="colorbar-svg"></svg>
+      </div>
+
+      <div class="readout">
+        <div class="cell-r"><span class="k">X</span><span class="v r-x">—</span></div>
+        <div class="cell-r"><span class="k">Y</span><span class="v r-y">—</span></div>
+        <div class="cell-r"><span class="k">Value</span><span class="v accent r-v">—</span></div>
+      </div>
+    `;
+
+    // populate mapping selects
+    ['map-x','map-y','map-value'].forEach((cls, i) => {
+      const sel = card.querySelector('.' + cls);
+      const selected = i === 0 ? dataset.colX : i === 1 ? dataset.colY : dataset.colValue;
+      dataset.fields.forEach(f => {
+        const opt = document.createElement('option');
+        opt.value = f; opt.textContent = f;
+        if (f === selected) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    });
+    card.querySelector('.colormap-select').value = dataset.colormap;
+    card.querySelector('.vmin-input').value = dataset.vmin;
+    card.querySelector('.vmax-input').value = dataset.vmax;
+    if (dataset.xIsNumeric){
+      card.querySelector('.xmin-input').value = dataset.xMin;
+      card.querySelector('.xmax-input').value = dataset.xMax;
+    }
+    if (dataset.yIsNumeric){
+      card.querySelector('.ymin-input').value = dataset.yMin;
+      card.querySelector('.ymax-input').value = dataset.yMax;
+    }
+
+    // events
+    card.querySelector('.remove-btn').addEventListener('click', () => removeDataset(dataset.id));
+
+    card.querySelector('.map-x').addEventListener('change', (e) => { dataset.colX = e.target.value; onMappingChanged(dataset); });
+    card.querySelector('.map-y').addEventListener('change', (e) => { dataset.colY = e.target.value; onMappingChanged(dataset); });
+    card.querySelector('.map-value').addEventListener('change', (e) => { dataset.colValue = e.target.value; onMappingChanged(dataset); });
+
+    card.querySelector('.colormap-select').addEventListener('change', (e) => {
+      dataset.colormap = e.target.value;
+      if (el('sync-colormap').checked){
+        datasets.forEach(d => {
+          d.colormap = dataset.colormap;
+          if (d.id !== dataset.id){
+            const otherCard = document.querySelector(`.panel-card[data-id="${d.id}"]`);
+            if (otherCard) otherCard.querySelector('.colormap-select').value = d.colormap;
+          }
+          if (d.points.length) renderChart(d);
+        });
+      } else {
+        renderChart(dataset);
+      }
+    });
+    card.querySelector('.vmin-input').addEventListener('input', (e) => {
+      dataset.userSetRange = true;
+      dataset.vmin = parseFloat(e.target.value);
+      applyRangeMaybeSync(dataset);
+    });
+    card.querySelector('.vmax-input').addEventListener('input', (e) => {
+      dataset.userSetRange = true;
+      dataset.vmax = parseFloat(e.target.value);
+      applyRangeMaybeSync(dataset);
+    });
+    card.querySelector('.reset-mini').addEventListener('click', () => {
+      dataset.userSetRange = false;
+      dataset.vmin = round4(dataset.dataMin);
+      dataset.vmax = round4(dataset.dataMax);
+      applyRangeMaybeSync(dataset);
+      renderPanels();
+    });
+
+    if (dataset.xIsNumeric){
+      card.querySelector('.xmin-input').addEventListener('input', (e) => {
+        dataset.userSetXRange = true;
+        const v = e.target.value === '' ? null : parseFloat(e.target.value);
+        dataset.xMin = Number.isNaN(v) ? null : v;
+        renderChart(dataset);
+      });
+      card.querySelector('.xmax-input').addEventListener('input', (e) => {
+        dataset.userSetXRange = true;
+        const v = e.target.value === '' ? null : parseFloat(e.target.value);
+        dataset.xMax = Number.isNaN(v) ? null : v;
+        renderChart(dataset);
+      });
+    }
+    if (dataset.yIsNumeric){
+      card.querySelector('.ymin-input').addEventListener('input', (e) => {
+        dataset.userSetYRange = true;
+        const v = e.target.value === '' ? null : parseFloat(e.target.value);
+        dataset.yMin = Number.isNaN(v) ? null : v;
+        renderChart(dataset);
+      });
+      card.querySelector('.ymax-input').addEventListener('input', (e) => {
+        dataset.userSetYRange = true;
+        const v = e.target.value === '' ? null : parseFloat(e.target.value);
+        dataset.yMax = Number.isNaN(v) ? null : v;
+        renderChart(dataset);
+      });
+    }
+    card.querySelector('.reset-axis').addEventListener('click', () => {
+      dataset.userSetXRange = false;
+      dataset.userSetYRange = false;
+      if (dataset.xIsNumeric){ dataset.xMin = dataset.xDataMin; dataset.xMax = dataset.xDataMax; }
+      if (dataset.yIsNumeric){ dataset.yMin = dataset.yDataMin; dataset.yMax = dataset.yDataMax; }
+      renderPanels();
+    });
+
+    card.querySelector('.chart-svg').addEventListener('mouseleave', () => updateReadout(card, null));
+
+    return card;
+  }
+
+  function onMappingChanged(dataset){
+    dataset.userSetRange = false;
+    const ok = buildPoints(dataset);
+    if (!ok){
+      alert(`${dataset.name}: 有効なデータ点が見つかりませんでした。列の対応を確認してください。`);
+    }
+    renderPanels();
+  }
+
+  function applyRangeMaybeSync(dataset){
+    if (el('sync-range').checked){
+      datasets.forEach(d => {
+        d.vmin = dataset.vmin;
+        d.vmax = dataset.vmax;
+        if (d.id !== dataset.id){
+          // Update other panels' number inputs in place (without rebuilding
+          // the DOM) so the input the user is actively typing in is never
+          // touched, and decimal input isn't interrupted.
+          const otherCard = document.querySelector(`.panel-card[data-id="${d.id}"]`);
+          if (otherCard){
+            otherCard.querySelector('.vmin-input').value = d.vmin;
+            otherCard.querySelector('.vmax-input').value = d.vmax;
+          }
+        }
+        if (d.points.length) renderChart(d);
+      });
+    } else {
+      renderChart(dataset);
+    }
+  }
+
+  // ---------- Chart rendering ----------
+  function getColorScale(dataset){
+    let vmin = dataset.vmin, vmax = dataset.vmax;
+    if (vmin === null || Number.isNaN(vmin)) vmin = dataset.dataMin;
+    if (vmax === null || Number.isNaN(vmax)) vmax = dataset.dataMax;
+    if (vmin === vmax) vmax = vmin + 1e-9;
+    const interp = colormapMap[dataset.colormap] || d3.interpolateViridis;
+    return { scale: d3.scaleSequential(interp).domain([vmin, vmax]).clamp(true), vmin, vmax };
+  }
+
+  function renderChart(dataset){
+    const card = document.querySelector(`.panel-card[data-id="${dataset.id}"]`);
+    if (!card || !dataset.points.length) return;
+
+    const margin = { top: 10, right: 8, bottom: 42, left: 56 };
+    const cellCap = 24;
+    const containerW = card.clientWidth || 400;
+
+    const { xVals, yVals } = getVisibleAxisVals(dataset);
+    if (!xVals.length || !yVals.length){
+      // Range excludes all data — clear the chart and show nothing rather than error.
+      d3.select(card.querySelector('.chart-svg')).selectAll('*').remove();
+      d3.select(card.querySelector('.colorbar-svg')).selectAll('*').remove();
+      return;
+    }
+    const xSet = new Set(xVals), ySet = new Set(yVals);
+    const visiblePoints = dataset.points.filter(p => xSet.has(p.x) && ySet.has(p.y));
+
+    const maxPlotW = Math.max(220, containerW - margin.left - margin.right - 70);
+    const maxPlotH = 260;
+
+    const cellW = Math.min(cellCap, Math.max(5, maxPlotW / xVals.length));
+    const cellH = Math.min(cellCap, Math.max(5, maxPlotH / yVals.length));
+    const plotW = cellW * xVals.length;
+    const plotH = cellH * yVals.length;
+    const width = plotW + margin.left + margin.right;
+    const height = plotH + margin.top + margin.bottom;
+
+    const xScale = d3.scaleBand().domain(xVals).range([0, plotW]).padding(0);
+    const yScale = d3.scaleBand().domain(yVals).range([plotH, 0]).padding(0);
+    const { scale: colorScale, vmin, vmax } = getColorScale(dataset);
+
+    const svg = d3.select(card.querySelector('.chart-svg')).attr('width', width).attr('height', height);
+    svg.selectAll('*').remove();
+    const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
+
+    g.selectAll('rect.cell')
+      .data(visiblePoints)
+      .join('rect')
+      .attr('class', 'cell')
+      .attr('x', d => xScale(d.x))
+      .attr('y', d => yScale(d.y))
+      .attr('width', xScale.bandwidth())
+      .attr('height', yScale.bandwidth())
+      .attr('fill', d => colorScale(d.value))
+      .on('mousemove', (event, d) => updateReadout(card, d))
+      .on('mouseleave', () => updateReadout(card, null));
+
+    const xTickEvery = Math.max(1, Math.ceil(xVals.length / 10));
+    const yTickEvery = Math.max(1, Math.ceil(yVals.length / 10));
+    const xTickVals = xVals.filter((_, i) => i % xTickEvery === 0);
+    const yTickVals = yVals.filter((_, i) => i % yTickEvery === 0);
+
+    g.append('g').attr('class', 'axis').attr('transform', `translate(0,${plotH})`)
+      .call(d3.axisBottom(xScale).tickValues(xTickVals).tickSizeOuter(0))
+      .selectAll('text').attr('transform', 'rotate(-40)').style('text-anchor', 'end');
+
+    g.append('g').attr('class', 'axis')
+      .call(d3.axisLeft(yScale).tickValues(yTickVals).tickSizeOuter(0));
+
+    renderColorbar(card, colorScale, vmin, vmax, plotH || 200);
+  }
+
+  function renderColorbar(card, colorScale, vmin, vmax, plotH){
+    const cbW = 18, cbH = Math.max(120, plotH);
+    const margin = { top: 10, bottom: 26 };
+    const svg = d3.select(card.querySelector('.colorbar-svg'))
+      .attr('width', cbW + 40)
+      .attr('height', cbH + margin.top + margin.bottom);
+    svg.selectAll('*').remove();
+
+    const gradId = 'grad-' + card.dataset.id;
+    const defs = svg.append('defs');
+    const gradient = defs.append('linearGradient')
+      .attr('id', gradId).attr('x1','0%').attr('y1','100%').attr('x2','0%').attr('y2','0%');
+    const steps = 10;
+    for (let i = 0; i <= steps; i++){
+      const t = i / steps;
+      gradient.append('stop').attr('offset', `${t*100}%`).attr('stop-color', colorScale(vmin + t*(vmax-vmin)));
+    }
+
+    const g = svg.append('g').attr('transform', `translate(0,${margin.top})`);
+    g.append('rect').attr('width', cbW).attr('height', cbH).attr('fill', `url(#${gradId})`).attr('stroke', 'var(--border)');
+
+    const scaleY = d3.scaleLinear().domain([vmin, vmax]).range([cbH, 0]);
+    g.append('g').attr('class', 'axis').attr('transform', `translate(${cbW},0)`)
+      .call(d3.axisRight(scaleY).ticks(4).tickSize(4));
+  }
+
+  function updateReadout(card, d){
+    const rx = card.querySelector('.r-x'), ry = card.querySelector('.r-y'), rv = card.querySelector('.r-v');
+    if (!d){ rx.textContent = '—'; ry.textContent = '—'; rv.textContent = '—'; return; }
+    rx.textContent = d.x; ry.textContent = d.y; rv.textContent = round4(d.value);
+  }
+
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => datasets.forEach(d => { if (d.points.length) renderChart(d); }), 120);
+  });
+
+  renderPanels();
+})();
+</script>
+</body>
+</html>
+
