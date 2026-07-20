@@ -82,6 +82,10 @@
     line-height:1; padding:2px 4px;
   }
   .file-chip button:hover { color: var(--warn); }
+  .order-btn { color: var(--text-muted) !important; font-size: 11px !important; }
+  .order-btn:hover { color: var(--accent) !important; }
+  .order-btn:disabled { opacity: .25; cursor: default; pointer-events: none; }
+  .chip-actions, .head-actions { display:flex; align-items:center; gap:2px; flex:none; }
   .slot-hint { font-family: var(--mono); font-size: 10.5px; color: var(--text-muted); }
 
   label.check {
@@ -178,7 +182,25 @@
     </div>
 
     <div class="section">
-      <div class="section-label">02 — 表示オプション</div>
+      <div class="section-label">02 — 表示順</div>
+      <div class="slot-hint">パネルの ▲▼ ボタン、またはファイル一覧の ▲▼ で並び替えできます</div>
+    </div>
+
+    <div class="section">
+      <div class="section-label">03 — レイアウト</div>
+      <label class="field-mini" style="min-width:100%;">列数
+        <select id="columns-select">
+          <option value="auto">自動</option>
+          <option value="1">1列</option>
+          <option value="2">2列</option>
+          <option value="3">3列</option>
+          <option value="4">4列</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="section">
+      <div class="section-label">04 — 表示オプション</div>
       <label class="check">
         <input type="checkbox" id="sync-colormap">
         全パネルで配色を同期
@@ -390,6 +412,30 @@
     renderPanels();
   }
 
+  function moveDataset(id, dir){
+    const idx = datasets.findIndex(d => d.id === id);
+    if (idx === -1) return;
+    const newIdx = idx + dir;
+    if (newIdx < 0 || newIdx >= datasets.length) return;
+    const tmp = datasets[idx];
+    datasets[idx] = datasets[newIdx];
+    datasets[newIdx] = tmp;
+    datasets.forEach((d, i) => d.colorId = i % PALETTE_COLORS.length);
+    renderPanels();
+  }
+
+  function updateGridColumns(){
+    const val = el('columns-select').value;
+    const grid = el('panels-grid');
+    grid.style.gridTemplateColumns = (val === 'auto')
+      ? 'repeat(auto-fit, minmax(400px, 1fr))'
+      : `repeat(${val}, 1fr)`;
+  }
+  el('columns-select').addEventListener('change', () => {
+    updateGridColumns();
+    datasets.forEach(d => { if (d.points.length) renderChart(d); });
+  });
+
   function buildPoints(dataset){
     const { rawRows, colX, colY, colValue } = dataset;
     dataset.points = rawRows
@@ -455,15 +501,22 @@
 
     const list = el('file-list');
     list.innerHTML = '';
-    datasets.forEach(d => {
+    datasets.forEach((d, i) => {
       const chip = document.createElement('div');
       chip.className = 'file-chip';
       chip.innerHTML = `
         <span class="swatch" style="background:${PALETTE_COLORS[d.colorId]}"></span>
         <span class="name" title="${d.name}">${d.name}</span>
-        <button title="削除">×</button>
+        <span class="chip-actions">
+          <button class="order-btn" data-dir="-1" title="上へ" ${i === 0 ? 'disabled' : ''}>▲</button>
+          <button class="order-btn" data-dir="1" title="下へ" ${i === datasets.length - 1 ? 'disabled' : ''}>▼</button>
+          <button title="削除">×</button>
+        </span>
       `;
-      chip.querySelector('button').addEventListener('click', () => removeDataset(d.id));
+      chip.querySelectorAll('.order-btn').forEach(btn => {
+        btn.addEventListener('click', () => moveDataset(d.id, parseInt(btn.dataset.dir, 10)));
+      });
+      chip.querySelector('.chip-actions button:last-child').addEventListener('click', () => removeDataset(d.id));
       list.appendChild(chip);
     });
   }
@@ -482,6 +535,7 @@
     empty.style.display = 'none';
     grid.style.display = 'grid';
     grid.innerHTML = '';
+    updateGridColumns();
 
     // Pass 1: build and append every panel card first, so the grid layout
     // (column count / widths) is fully settled before any chart is measured.
@@ -503,6 +557,7 @@
     card.dataset.id = dataset.id;
     const swatch = PALETTE_COLORS[dataset.colorId];
 
+    const idx = datasets.findIndex(d => d.id === dataset.id);
     card.innerHTML = `
       <div class="panel-head">
         <div class="title-wrap">
@@ -510,7 +565,11 @@
           <h3 title="${dataset.name}">${dataset.name}</h3>
         </div>
         <span class="n">${dataset.points.length.toLocaleString()} pts · ${dataset.xVals.length}×${dataset.yVals.length}</span>
-        <button class="remove-btn" title="このデータを削除">×</button>
+        <span class="head-actions">
+          <button class="order-btn" data-dir="-1" title="上へ" ${idx === 0 ? 'disabled' : ''}>▲</button>
+          <button class="order-btn" data-dir="1" title="下へ" ${idx === datasets.length - 1 ? 'disabled' : ''}>▼</button>
+          <button class="remove-btn" title="このデータを削除">×</button>
+        </span>
       </div>
 
       <div class="mapping-row">
@@ -596,6 +655,9 @@
 
     // events
     card.querySelector('.remove-btn').addEventListener('click', () => removeDataset(dataset.id));
+    card.querySelectorAll('.head-actions .order-btn').forEach(btn => {
+      btn.addEventListener('click', () => moveDataset(dataset.id, parseInt(btn.dataset.dir, 10)));
+    });
 
     card.querySelector('.map-x').addEventListener('change', (e) => { dataset.colX = e.target.value; onMappingChanged(dataset); });
     card.querySelector('.map-y').addEventListener('change', (e) => { dataset.colY = e.target.value; onMappingChanged(dataset); });
@@ -822,4 +884,3 @@
 </script>
 </body>
 </html>
-
